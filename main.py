@@ -5,6 +5,9 @@ from openai import OpenAI
 # import anthropic
 # import google.generativeai
 import gradio as gr
+import base64
+from io import BytesIO
+from PIL import Image
 
 
 # Load environment variables in a file called .env
@@ -29,7 +32,7 @@ system_message += "Always be accurate. If you don't know the answer, say so."
 # Default model
 MODEL = "gpt-4o-mini"
 
-ticket_prices = {"london": "$799", "paris": "$899", "tokyo": "$1400", "berlin": "$499"}
+ticket_prices = {"london": "$799", "paris": "$899", "tokyo": "$1400", "berlin": "$499", "spokane": "$299"}
 
 price_function = {
     "name": "get_ticket_price",
@@ -52,24 +55,65 @@ tools = [{"type": "function", "function": price_function}]
 
 def main() -> None:
     ### High level entry point ###
-    gr.ChatInterface(fn=chat, type="messages", title="AI Airlines", flagging_mode="manual").launch(inbrowser=True)
+    with gr.Blocks() as ui:
+        
+        with gr.Row():
+            gr.Markdown("# AI Airlines - Your Travel Assistant") 
+        with gr.Row():
+            chatbot = gr.Chatbot(height=500, type="messages")
+            image_output = gr.Image(height=500)
+        with gr.Row():
+            entry = gr.Textbox(label="Chat with our AI Assistant:")
+        with gr.Row():
+            clear = gr.Button("Clear")
+
+        def do_entry(message, history):
+            history += [{"role": "user", "content": message}]
+            return "", history
+
+        entry.submit(do_entry, inputs=[entry, chatbot], outputs=[entry, chatbot]).then(
+            chat, inputs=chatbot, outputs=[chatbot, image_output]
+        )
+        clear.click(lambda: None, inputs=None, outputs=chatbot, queue=False)
+
+    ui.launch(inbrowser=True)
 
 
-def chat(message, history):
-    # Handle a chat message from the user
-    messages = [{"role": "system", "content": system_message}] + history + [{"role": "user", "content": message}]
-    response = openai.chat.completions.create(model=MODEL, messages=messages, tools=tools)
+def chat(history):
+    messages = [{"role": "system", "content": system_message}] + history
+    response = openai.chat.completions.create(
+        model=MODEL, messages=messages, tools=tools)
+    image = None
 
-    # If the model called a tool, handle the tool call
     if response.choices[0].finish_reason == "tool_calls":
         message = response.choices[0].message
         response, city = handle_tool_call(message)
         messages.append(message)
         messages.append(response)
-        response = openai.chat.completions.create(model=MODEL, messages=messages)
-        
-    # Return the model's response
-    return response.choices[0].message.content
+        image = artist(city)
+        response = openai.chat.completions.create(
+            model=MODEL, messages=messages)
+
+    reply = response.choices[0].message.content
+    history += [{"role": "assistant", "content": reply}]
+
+    # Comment out or delete the next line if you'd rather skip Audio for now..
+    # talker(reply)
+
+    return history, image
+
+
+def artist(city):
+    image_response = openai.images.generate(
+        model="dall-e-3",
+        prompt=f"An image representing a vacation in {city}, showing tourist spots and everything unique about {city}, in a vibrant pop-art style",
+        size="1024x1024",
+        n=1,
+        response_format="b64_json",
+    )
+    image_base64 = image_response.data[0].b64_json
+    image_data = base64.b64decode(image_base64)
+    return Image.open(BytesIO(image_data))
 
 
 def get_ticket_price(destination_city):
